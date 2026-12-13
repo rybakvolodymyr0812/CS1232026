@@ -258,7 +258,23 @@ static void parse_deps(const char *field, dep_cb cb, void *ctx)
      *     починається з пробілу, '(', '[', '<' або ':' (strcspn).
      *
      * Каркас не знаходить жодної залежності. */
-    (void)field; (void)cb; (void)ctx;
+    if (field == NULL || *field == '\0')
+        return;
+    char *copy = xstrdup(field);              /* strtok_r пише '\0' у рядок */
+    char *save_comma = NULL;
+    for (char *dep = strtok_r(copy, ",", &save_comma); dep;
+         dep = strtok_r(NULL, ",", &save_comma)) {
+        char *save_bar = NULL;                /* окремий стан для вкладеного розбору */
+        for (char *alt = strtok_r(dep, "|", &save_bar); alt;
+             alt = strtok_r(NULL, "|", &save_bar)) {
+            alt = trim(alt);
+            /* назва — до першого пробілу (зокрема \n продовження), (, [, < чи : */
+            alt[strcspn(alt, " \t\n([<:")] = '\0';
+            if (*alt)
+                cb(alt, ctx);
+        }
+    }
+    free(copy);
 }
 
 /* ---------- stats ---------- */
@@ -313,6 +329,16 @@ static int cmd_deps(const char *name)
  * що надають (Provides) віртуальний пакет name. */
 struct mark_ctx { const struct pkg *self; };
 
+/* Для пошуку в Provides: чи трапилася назва want */
+struct find_ctx { const char *want; int found; };
+
+static void find_name(const char *name, void *ctx)
+{
+    struct find_ctx *f = ctx;
+    if (!f->found && strcmp(name, f->want) == 0)
+        f->found = 1;
+}
+
 static void mark_used(const char *name, void *ctx)
 {
     /* TODO 4. Пакет pkgs[i] потрібен (used = 1), якщо
@@ -325,7 +351,21 @@ static void mark_used(const char *name, void *ctx)
      *
      * Каркас нічого не позначає: усі пакети, крім обов'язкових, — «листки». */
     const struct mark_ctx *m = ctx;
-    (void)name; (void)m;
+    for (size_t i = 0; i < npkgs; i++) {
+        struct pkg *p = &pkgs[i];
+        if (p == m->self || p->used)          /* сам від себе не рахується */
+            continue;
+        if (strcmp(p->name, name) == 0) {     /* залежність прямо від пакета */
+            p->used = 1;
+            continue;
+        }
+        if (p->provides[0]) {                 /* або від віртуального, який він надає */
+            struct find_ctx f = { name, 0 };
+            parse_deps(p->provides, find_name, &f);
+            if (f.found)
+                p->used = 1;
+        }
+    }
 }
 
 static int cmd_leaves(void)
