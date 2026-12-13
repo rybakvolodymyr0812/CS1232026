@@ -41,8 +41,54 @@ int debver_parse(const char *s, struct debver *v, const char **err)
     memset(v, 0, sizeof *v);
     if (s == NULL || *s == '\0')
         return fail(err, "empty version");
-    snprintf(v->upstream, sizeof v->upstream, "%s", s);
-    (void)allowed;
+    for (const char *p = s; *p; p++)
+        if (isspace((unsigned char)*p))
+            return fail(err, "whitespace in version");
+
+    /* 1. Епоха — до ПЕРШОЇ двокрапки. Число збираємо по цифрі з перевіркою
+     *    межі до множення, тож переповнення unsigned не буває. */
+    const char *rest = s;
+    const char *colon = strchr(s, ':');
+    if (colon) {
+        if (colon == s)
+            return fail(err, "empty epoch");
+        unsigned long e = 0;
+        for (const char *p = s; p < colon; p++) {
+            if (!isdigit((unsigned char)*p))
+                return fail(err, "epoch is not a number");
+            if (e > ((unsigned long)INT_MAX - (unsigned long)(*p - '0')) / 10)
+                return fail(err, "epoch too big");
+            e = e * 10 + (unsigned long)(*p - '0');
+        }
+        v->epoch = (unsigned)e;
+        rest = colon + 1;
+    }
+
+    /* 2. Ревізія — після ОСТАННЬОГО дефіса в залишку (strrchr) */
+    const char *dash = strrchr(rest, '-');
+    size_t ulen = dash ? (size_t)(dash - rest) : strlen(rest);
+    if (dash) {
+        const char *rev = dash + 1;
+        if (*rev == '\0')
+            return fail(err, "empty revision");
+        if (strlen(rev) >= DEBVER_MAX)
+            return fail(err, "revision too long");
+        if (!allowed(rev, ".+~"))
+            return fail(err, "invalid character in revision");
+        memcpy(v->revision, rev, strlen(rev) + 1);
+    }
+
+    /* 3. Версія автора — між ними. Довжину перевіряємо ДО копіювання. */
+    if (ulen == 0)
+        return fail(err, "empty upstream version");
+    if (ulen >= DEBVER_MAX)
+        return fail(err, "upstream version too long");
+    memcpy(v->upstream, rest, ulen);
+    v->upstream[ulen] = '\0';
+    if (!isdigit((unsigned char)v->upstream[0]))
+        return fail(err, "upstream version must start with a digit");
+    if (!allowed(v->upstream, ".+~-:"))
+        return fail(err, "invalid character in upstream version");
     return 0;
 }
 
@@ -61,22 +107,40 @@ static int order(int c)
 
 int debver_part_cmp(const char *a, const char *b)
 {
-    /* TODO 2. Порівняйте a і b так, як це робить dpkg.
-     * Обидва рядки ділимо на чергування «нецифровий шматок, цифровий шматок»
-     * і порівнюємо шматки попарно зліва направо, доки рядки не скінчаться:
-     *   1. Нецифрові шматки — посимвольно, але не за ASCII, а за вагою
-     *      order(): '~' менша за все, навіть за кінець рядка; кінець — 0;
-     *      літери — за кодом; інші символи (. + -) — після всіх літер.
-     *      Короткий шматок доповнюється «кінцем рядка» (вага 0).
-     *   2. Цифрові шматки — як числа: провідні нулі не важать, порожній
-     *      шматок — це 0. Не перетворюйте на int: "20260101123456789" не
-     *      влізе в жоден тип. Довше число (після нулів) — більше; однакової
-     *      довжини — вирішує перша відмінна цифра.
-     * Перша відмінність і визначає знак результату.
-     *
-     * Каркас порівнює байти, як strcmp: для нього 1.10 < 1.9 і 1.0~rc1 > 1.0. */
-    (void)order;
-    return strcmp(a, b);
+    /* TODO 2. Чергуємо: нецифровий шматок, цифровий шматок, ... */
+    while (*a || *b) {
+        /* Нецифровий шматок: посимвольно за вагою order(). Коли один рядок
+         * дійшов до цифри чи кінця, order дає 0 — «кінець шматка». */
+        while ((*a && !isdigit((unsigned char)*a)) ||
+               (*b && !isdigit((unsigned char)*b))) {
+            int oa = order((unsigned char)*a);
+            int ob = order((unsigned char)*b);
+            if (oa != ob)
+                return oa - ob;
+            /* рівні ваги — обидва символи не цифри (вага 0 буває лише в
+             * кінця/цифри, а тоді цикл не пішов би далі за обома) */
+            a++;
+            b++;
+        }
+        /* Цифровий шматок: як число, але без перетворення на int —
+         * пропускаємо провідні нулі й порівнюємо довжини, потім цифри. */
+        while (*a == '0')
+            a++;
+        while (*b == '0')
+            b++;
+        const char *da = a, *db = b;
+        while (isdigit((unsigned char)*a))
+            a++;
+        while (isdigit((unsigned char)*b))
+            b++;
+        size_t la = (size_t)(a - da), lb = (size_t)(b - db);
+        if (la != lb)
+            return la < lb ? -1 : 1;   /* довше число більше */
+        int r = memcmp(da, db, la);    /* однакова довжина — перша різна цифра */
+        if (r)
+            return r < 0 ? -1 : 1;
+    }
+    return 0;
 }
 
 int debver_cmp(const struct debver *a, const struct debver *b)
