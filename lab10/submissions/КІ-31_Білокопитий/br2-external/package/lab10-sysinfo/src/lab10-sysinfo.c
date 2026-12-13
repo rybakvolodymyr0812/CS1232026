@@ -80,8 +80,17 @@ static int all_digits(const char *s)
  */
 static int count_processes(void)
 {
-	(void)all_digits; /* приберіть цей рядок, коли використаєте all_digits() */
-	return -1;
+	DIR *d = opendir("/proc");
+	if (!d)
+		return -1;
+	int n = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL)
+		/* /proc/self, /proc/cpuinfo ... не процеси: у них не лише цифри */
+		if (all_digits(e->d_name))
+			n++;
+	closedir(d);		/* єдиний шлях виходу після opendir */
+	return n;
 }
 
 /*
@@ -93,10 +102,27 @@ static int count_processes(void)
  */
 static int scan_modules(const char *want, int *found)
 {
-	(void)want;
 	if (found)
 		*found = 0;
-	return -1;
+	FILE *f = fopen("/proc/modules", "r");
+	if (!f)
+		return -1;	/* ядро без підтримки модулів: файла немає */
+	char line[512];
+	int n = 0, at_start = 1;
+	while (fgets(line, sizeof line, f)) {
+		int whole = strchr(line, '\n') != NULL;
+		if (at_start) {	/* лише перший шматок рядка: там назва */
+			n++;
+			line[strcspn(line, " \n")] = '\0';	/* перше поле */
+			if (want && found && strcmp(line, want) == 0)
+				*found = 1;
+		}
+		/* задовгий рядок fgets віддає частинами: наступний шматок —
+		 * продовження, а не новий модуль */
+		at_start = whole;
+	}
+	fclose(f);		/* закриваємо на єдиному шляху виходу */
+	return n;
 }
 
 static const char *libc_name(void)
