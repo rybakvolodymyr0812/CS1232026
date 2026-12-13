@@ -52,6 +52,7 @@ deb: $(PROGS) debian/control debian/changelog debian/copyright debian/conffiles 
 	test -s $(ROOT)/DEBIAN/conffiles || rm -f $(ROOT)/DEBIAN/conffiles
 	install -m 0755 debian/postrm    $(ROOT)/DEBIAN/postrm
 	cd $(ROOT) && find usr -type f | LC_ALL=C sort | xargs md5sum > DEBIAN/md5sums
+	chmod 0755 $(ROOT)/DEBIAN
 	dpkg-deb --root-owner-group -Zxz --build $(ROOT) $(DEB)
 
 lint: deb
